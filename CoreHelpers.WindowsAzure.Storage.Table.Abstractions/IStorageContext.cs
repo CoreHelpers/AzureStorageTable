@@ -42,6 +42,12 @@ namespace CoreHelpers.WindowsAzure.Storage.Table
 
         IStorageContextQueryWithPartitionKey<T> Query<T>() where T : class, new();
 
+        /// <summary>
+        /// Reads one entity by its stored keys. Returns null for a missing entity,
+        /// or for a missing table when automatic table creation is enabled.
+        /// </summary>
+        Task<T> GetAsync<T>(string partitionKey, string rowKey) where T : class, new();
+
         Task<T> QueryAsync<T>(string partitionKey, string rowKey, int maxItems = 0) where T : class, new();
 
         Task<IEnumerable<T>> QueryAsync<T>(string partitionKey, int maxItems = 0) where T : class, new();

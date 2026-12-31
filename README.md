@@ -15,6 +15,17 @@ decorate existing  models with attributes to map the properties to partition and
 Install-Package CoreHelpers.WindowsAzure.Storage.Table
 ```
 
+## Read one entity by key
+
+After configuring the mapper, pass the exact stored partition and row keys to perform a direct lookup without a filter.
+
+```csharp
+var user = await storageContext.GetAsync<UserModel>(partitionKey, rowKey);
+```
+
+Both keys must be non-empty. A missing entity returns `null`. A missing table raises an error unless
+`EnableAutoCreateTable()` is active, in which case the read returns `null` without creating a table.
+
 ## Manual Entity Mapper
 
 ```csharp
