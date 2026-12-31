@@ -1,13 +1,19 @@
 name: Release and publish NuGet packages
 
 on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing GitHub release tag to publish to NuGet (e.g. 6.4.2)
+        required: true
+        type: string
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
 
 jobs:
   build-nuget:
@@ -76,9 +82,45 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$RUNNER_TEMP/notes.md" \
             --title "$GITHUB_REF_NAME" "$RUNNER_TEMP/packages/"*.nupkg
 
+  publish-nuget:
+    needs: build-nuget
+    if: >-
+      !cancelled() &&
+      (needs.build-nuget.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Download the four published release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v?[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          for suffix in '' .Abstractions .Backup .Backup.Abstractions; do
+            file="CoreHelpers.WindowsAzure.Storage.Table$suffix.${RELEASE_TAG#v}.nupkg"
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir packages
+            test -s "packages/$file"
+          done
+
+      - name: Sign in with NuGet Trusted Publishing
+        id: nuget_login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Publish NuGet packages
         env:
-          NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+          NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
         run: |
-          dotnet nuget push "$RUNNER_TEMP/packages/*.nupkg" --skip-duplicate \
-            --api-key "$NUGET_TOKEN" --source https://api.nuget.org/v3/index.json
+          dotnet nuget push "packages/*.nupkg" --skip-duplicate \
+            --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
