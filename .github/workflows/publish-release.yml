@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-dotnet@v5
         with:
@@ -47,14 +48,33 @@ jobs:
             test -s "$RUNNER_TEMP/packages/CoreHelpers.WindowsAzure.Storage.Table$suffix.$VERSION.nupkg"
           done
 
-      - name: Create GitHub release with packages
+      - name: Find published SDK releases
+        id: releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-              --title "$GITHUB_REF_NAME" "$RUNNER_TEMP/packages/"*.nupkg
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            > "$RUNNER_TEMP/published-tags"
+          if grep -Fxq "$GITHUB_REF_NAME" "$RUNNER_TEMP/published-tags"; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Generate AI release notes
+        if: steps.releases.outputs.published != 'true'
+        env:
+          RELEASE_PUBLISHER_OPENAI_API_KEY: ${{ secrets.RELEASE_PUBLISHER_OPENAI_API_KEY }}
+        run: |
+          python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" "$RUNNER_TEMP/notes.md" \
+            < "$RUNNER_TEMP/published-tags"
+
+      - name: Create GitHub release with packages
+        if: steps.releases.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "$GITHUB_REF_NAME" "$RUNNER_TEMP/packages/"*.nupkg
 
       - name: Publish NuGet packages
         env:
