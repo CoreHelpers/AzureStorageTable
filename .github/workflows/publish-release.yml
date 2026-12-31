@@ -1,94 +1,64 @@
-name: Publish Nuget Package to Release
+name: Release and publish NuGet packages
 
 on:
-  release:
-    types: ["created"]
-    
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+concurrency:
+  group: release-${{ github.ref }}
+
 jobs:
   build-nuget:
+    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      SOLUTION: CoreHelpers.WindowsAzure.Storage.Table.sln
     steps:
-      - uses: actions/checkout@v2
-      
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v1
+      - uses: actions/checkout@v5
         with:
-          dotnet-version: 6.0.x 
+          persist-credentials: false
 
-      - name: Get ReleaseVersion from Tag
-        uses: actions/github-script@v5.0.0
-        id: get_version
-        with: 
-          script: |
-            const release_tag = context.ref.substring(10)
-            const release_version = release_tag.replace('v','')
-            core.setOutput('release_tag', release_tag)
-            core.setOutput('release_version', release_version)
-            console.log('Release Tag ' + release_tag)
-            console.log('Release Version ' + release_version)
-      
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Read version from tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
       - name: Restore
-        run: dotnet restore CoreHelpers.WindowsAzure.Storage.Table.sln
-        env: 
-          DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
-                    
+        run: dotnet restore "$SOLUTION"
+
       - name: Build
-        run: dotnet build --no-restore -c Release CoreHelpers.WindowsAzure.Storage.Table.sln -p:Version=${{ steps.get_version.outputs.release_version }}
-        env: 
-          DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
-          
+        run: dotnet build "$SOLUTION" --no-restore -c Release -p:Version="$VERSION"
+
       - name: Test
-        run: dotnet test --no-restore CoreHelpers.WindowsAzure.Storage.Table.sln -e STORAGE="${{ secrets.XUNIT_CONNECTIONSTRING }}"
-                    
-      - name: Pack Abstraction
-        run: dotnet pack ./CoreHelpers.WindowsAzure.Storage.Table.Abstractions --configuration Release -p:PackageVersion=${{ steps.get_version.outputs.release_version }} --output .
+        env:
+          STORAGE: ${{ secrets.XUNIT_CONNECTIONSTRING }}
+        run: dotnet test "$SOLUTION" --no-build -c Release
 
-      - name: Pack Implementation
-        run: dotnet pack ./CoreHelpers.WindowsAzure.Storage.Table --configuration Release -p:PackageVersion=${{ steps.get_version.outputs.release_version }} --output .
-        
-      - name: Pack Backup Abstraction
-        run: dotnet pack ./CoreHelpers.WindowsAzure.Storage.Table.Backup.Abstractions --configuration Release -p:PackageVersion=${{ steps.get_version.outputs.release_version }} --output .
+      - name: Pack and verify all four packages
+        run: |
+          dotnet pack "$SOLUTION" --no-build -c Release -p:PackageVersion="$VERSION" -o "$RUNNER_TEMP/packages"
+          for suffix in '' .Abstractions .Backup .Backup.Abstractions; do
+            test -s "$RUNNER_TEMP/packages/CoreHelpers.WindowsAzure.Storage.Table$suffix.$VERSION.nupkg"
+          done
 
-      - name: Pack Backup Implementation
-        run: dotnet pack ./CoreHelpers.WindowsAzure.Storage.Table.Backup --configuration Release -p:PackageVersion=${{ steps.get_version.outputs.release_version }} --output .  
+      - name: Create GitHub release with packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --title "$GITHUB_REF_NAME" "$RUNNER_TEMP/packages/"*.nupkg
+          fi
 
-      - name: Upload Nuget Package to release
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: CoreHelpers.WindowsAzure.Storage.Table.${{ steps.get_version.outputs.release_version }}.nupkg
-          asset_name: CoreHelpers.WindowsAzure.Storage.Table.${{ steps.get_version.outputs.release_version }}.nupkg
-          tag: ${{ steps.get_version.outputs.release_tag }}
-          overwrite: true
-
-      - name: Upload Nuget Package to release (Abstractions)
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: CoreHelpers.WindowsAzure.Storage.Table.Abstractions.${{ steps.get_version.outputs.release_version }}.nupkg
-          asset_name: CoreHelpers.WindowsAzure.Storage.Table.Abstractions.${{ steps.get_version.outputs.release_version }}.nupkg
-          tag: ${{ steps.get_version.outputs.release_tag }}
-          overwrite: true
-       
-      - name: Upload Nuget Package to release (Backup)
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: CoreHelpers.WindowsAzure.Storage.Table.Backup.${{ steps.get_version.outputs.release_version }}.nupkg
-          asset_name: CoreHelpers.WindowsAzure.Storage.Table.Backup.${{ steps.get_version.outputs.release_version }}.nupkg
-          tag: ${{ steps.get_version.outputs.release_tag }}
-          overwrite: true 
-       
-      - name: Upload Nuget Package to release (Backup Abtractions)
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: CoreHelpers.WindowsAzure.Storage.Table.Backup.Abstractions.${{ steps.get_version.outputs.release_version }}.nupkg
-          asset_name: CoreHelpers.WindowsAzure.Storage.Table.Backup.Abstractions.${{ steps.get_version.outputs.release_version }}.nupkg
-          tag: ${{ steps.get_version.outputs.release_tag }}
-          overwrite: true  
-          
-      - name: Publish NuGet
-        run: dotnet nuget push ./*.nupkg --api-key ${{ secrets.NUGET_TOKEN }} -s https://api.nuget.org/v3/index.json
+      - name: Publish NuGet packages
+        env:
+          NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+        run: |
+          dotnet nuget push "$RUNNER_TEMP/packages/*.nupkg" --skip-duplicate \
+            --api-key "$NUGET_TOKEN" --source https://api.nuget.org/v3/index.json
